@@ -1,0 +1,21 @@
+{
+  "name": "discord-backfill-cli",
+  "version": "0.1.0",
+  "description": "Standalone Discord channel backfill CLI — extracted from maw atlas + workshop-05 school pattern",
+  "type": "module",
+  "bin": {
+    "discord-backfill": "./bin/discord-backfill.ts"
+  },
+  "scripts": {
+    "backfill": "bun bin/discord-backfill.ts",
+    "test": "bun test"
+  },
+  "engines": {
+    "bun": ">=1.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MEYD-605/discord-backfill-cli"
+  }
+}
