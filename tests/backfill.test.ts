@@ -2,7 +2,7 @@ import { describe, expect, test, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { backfillChannel } from "../lib/backfill.js";
+import { backfillChannel, runBackfill } from "../lib/backfill.js";
 import { compareSnowflakes, fetchMessages } from "../lib/discord.js";
 
 const dirs: string[] = [];
@@ -117,6 +117,47 @@ describe("backfillChannel safety", () => {
       const saved = JSON.parse(readFileSync(outFile, "utf8"));
       expect(saved.map((m: { id: string }) => m.id)).toEqual(["99999999999999999", "100000000000000000"]);
       expect(readdirSync(join(outDir, "g")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("runBackfill error handling", () => {
+  const route = (messages: (id: string) => Response) => {
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
+      const m = url.match(/\/channels\/([^/]+)\/messages/);
+      if (m) return messages(m[1]);
+      if (/\/guilds\/[^/]+\/channels/.test(url)) return json([{ id: "1403", name: "room-403", type: 0 }]);
+      return json([{ id: "9", name: "g" }]);
+    }) as unknown as typeof fetch;
+    return () => { globalThis.fetch = orig; };
+  };
+
+  test("does not mistake a corrupted file in a channel named 403 for access denied", async () => {
+    const root = mkTmp();
+    const outDir = join(root, "out");
+    mkdirSync(join(outDir, "g"), { recursive: true });
+    writeFileSync(join(outDir, "g", "room-403.json"), "[{");
+    const restore = route(() => new Response("[]", { status: 200 }));
+    try {
+      await expect(runBackfill("tok", { outDir, stateDir: join(root, "state"), incremental: true, onLog: () => {} })).rejects.toThrow(/corrupted/i);
+    } finally {
+      restore();
+    }
+  });
+
+  test("still skips a channel when Discord really returns 403", async () => {
+    const root = mkTmp();
+    const logs: string[] = [];
+    const restore = route(() => new Response("Missing Access", { status: 403 }));
+    try {
+      const r = await runBackfill("tok", { outDir: join(root, "out"), stateDir: join(root, "state"), incremental: true, onLog: (l) => logs.push(l) });
+      expect(r.channels).toBe(0);
+      expect(logs.some((l) => l.includes("access denied (403)"))).toBe(true);
     } finally {
       restore();
     }

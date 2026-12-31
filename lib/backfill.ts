@@ -228,7 +228,7 @@ export async function runBackfill(token: string, opts: BackfillOptions = {}): Pr
         channelCount += 1;
       } catch (e: any) {
         const msg = String(e?.message || e);
-        if (msg.includes("403")) {
+        if (msg.startsWith("Discord 403 ")) {
           log(`  ✗ #${ch.name}: access denied (403)`);
           continue;
         }
