@@ -2,15 +2,13 @@
  * Backfill engine — extracted from maw atlas commands/backfill.ts.
  * Writes JSON per channel + cursor checkpoint for incremental resume.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import {
-  fetchMessages,
+import { compareSnowflakes, fetchMessages,
   filterTextChannels,
   getGuildChannels,
   listGuilds,
-  type DiscordMessage,
-} from "./discord";
+  type DiscordMessage, } from "./discord.js";
 
 export interface CursorState {
   live_newest_id?: string;
@@ -110,14 +108,26 @@ export async function backfillChannel(
 
   const slim = msgs.map(slimMessage);
   let written = slim.length;
+  const atomicWriteJson = (target: string, data: unknown) => {
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+    renameSync(tmp, target);
+  };
+
   if (opts.incremental !== false) {
     let existing: ReturnType<typeof slimMessage>[] = [];
     if (existsSync(outFile)) {
+      const raw = readFileSync(outFile, "utf8");
+      let parsed: unknown;
       try {
-        existing = JSON.parse(readFileSync(outFile, "utf8"));
-      } catch {
-        existing = [];
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Refusing to overwrite corrupted backfill file ${outFile}: ${(err as Error).message}`);
       }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`Refusing to overwrite non-array backfill file ${outFile}`);
+      }
+      existing = parsed as ReturnType<typeof slimMessage>[];
     }
     if (slim.length === 0) {
       written = 0;
@@ -132,12 +142,12 @@ export async function backfillChannel(
           added += 1;
         }
       }
-      merged.sort((a, b) => a.id.localeCompare(b.id));
-      writeFileSync(outFile, JSON.stringify(merged, null, 2) + "\n");
+      merged.sort((a, b) => compareSnowflakes(a.id, b.id));
+      atomicWriteJson(outFile, merged);
       written = added;
     }
   } else {
-    writeFileSync(outFile, JSON.stringify(slim, null, 2) + "\n");
+    atomicWriteJson(outFile, slim);
   }
 
   if (msgs.length > 0) {
