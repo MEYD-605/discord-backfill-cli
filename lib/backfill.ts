@@ -2,15 +2,13 @@
  * Backfill engine — extracted from maw atlas commands/backfill.ts.
  * Writes JSON per channel + cursor checkpoint for incremental resume.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import {
-  fetchMessages,
+import { compareSnowflakes, fetchMessages,
   filterTextChannels,
   getGuildChannels,
   listGuilds,
-  type DiscordMessage,
-} from "./discord";
+  type DiscordMessage, } from "./discord.js";
 
 export interface CursorState {
   live_newest_id?: string;
@@ -107,17 +105,67 @@ export async function backfillChannel(
   const outDir = join(outRoot, sanitize(guildName));
   mkdirSync(outDir, { recursive: true });
   const outFile = join(outDir, `${sanitize(channelName)}.json`);
-  writeFileSync(outFile, JSON.stringify(msgs.map(slimMessage), null, 2) + "\n");
+
+  const slim = msgs.map(slimMessage);
+  let written = slim.length;
+  const atomicWriteJson = (target: string, data: unknown) => {
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+    renameSync(tmp, target);
+  };
+
+  if (opts.incremental !== false) {
+    let existing: ReturnType<typeof slimMessage>[] = [];
+    if (existsSync(outFile)) {
+      const raw = readFileSync(outFile, "utf8");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Refusing to overwrite corrupted backfill file ${outFile}: ${(err as Error).message}`);
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`Refusing to overwrite non-array backfill file ${outFile}`);
+      }
+      existing = parsed as ReturnType<typeof slimMessage>[];
+    }
+    if (slim.length === 0) {
+      written = 0;
+    } else {
+      const seen = new Set(existing.map((m) => m.id));
+      const merged = [...existing];
+      let added = 0;
+      for (const m of slim) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          merged.push(m);
+          added += 1;
+        }
+      }
+      merged.sort((a, b) => compareSnowflakes(a.id, b.id));
+      atomicWriteJson(outFile, merged);
+      written = added;
+    }
+  } else {
+    atomicWriteJson(outFile, slim);
+  }
 
   if (msgs.length > 0) {
+    const oldest = opts.incremental !== false ? (cur.backfill_oldest_id ?? msgs[0].id) : msgs[0].id;
     saveCursor(stateRoot, channelId, {
       live_newest_id: msgs[msgs.length - 1].id,
-      backfill_oldest_id: cur.backfill_oldest_id ?? msgs[0].id,
+      backfill_oldest_id: oldest,
     });
   }
 
-  log(`  ✓ #${channelName}: ${msgs.length} msgs → ${outFile}`);
-  return msgs.length;
+  if (opts.incremental !== false && msgs.length === 0) {
+    log(`  ✓ #${channelName}: 0 new (kept existing) → ${outFile}`);
+  } else if (opts.incremental !== false) {
+    log(`  ✓ #${channelName}: +${written} new (${msgs.length} fetched) → ${outFile}`);
+  } else {
+    log(`  ✓ #${channelName}: ${msgs.length} msgs → ${outFile}`);
+  }
+  return opts.incremental !== false ? written : msgs.length;
 }
 
 export async function runBackfill(token: string, opts: BackfillOptions = {}): Promise<{ total: number; channels: number }> {
@@ -171,14 +219,25 @@ export async function runBackfill(token: string, opts: BackfillOptions = {}): Pr
       continue;
     }
 
+    let guildSubtotal = 0;
     for (const ch of targets) {
-      const n = await backfillChannel(token, ch.id, ch.name, g.name, { ...opts, limit });
-      grandTotal += n;
-      channelCount += 1;
+      try {
+        const n = await backfillChannel(token, ch.id, ch.name, g.name, { ...opts, limit });
+        grandTotal += n;
+        guildSubtotal += n;
+        channelCount += 1;
+      } catch (e: any) {
+        const msg = String(e?.message || e);
+        if (msg.startsWith("Discord 403 ")) {
+          log(`  ✗ #${ch.name}: access denied (403)`);
+          continue;
+        }
+        throw e;
+      }
       await new Promise((r) => setTimeout(r, 1000));
     }
 
-    log(`  guild total: ${grandTotal} msgs`);
+    log(`  guild total: ${guildSubtotal} msgs`);
   }
 
   return { total: grandTotal, channels: channelCount };

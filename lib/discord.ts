@@ -114,6 +114,12 @@ export async function getMessages(
   return request<DiscordMessage[]>(path, token);
 }
 
+export function compareSnowflakes(a: string, b: string): number {
+  const ai = BigInt(a);
+  const bi = BigInt(b);
+  return ai < bi ? -1 : ai > bi ? 1 : 0;
+}
+
 export function filterTextChannels(channels: Channel[]): Channel[] {
   return Array.isArray(channels) ? channels.filter((c) => c.type === 0) : [];
 }
@@ -142,7 +148,7 @@ export async function fetchMessages(
 
     let hitStop = false;
     for (const m of batch) {
-      if (opts.stopAtId && m.id <= opts.stopAtId) {
+      if (opts.stopAtId && compareSnowflakes(m.id, opts.stopAtId) <= 0) {
         hitStop = true;
         break;
       }
@@ -154,6 +160,6 @@ export async function fetchMessages(
     await sleep(batchSleepMs);
   }
 
-  all.sort((a, b) => a.id.localeCompare(b.id));
+  all.sort((a, b) => compareSnowflakes(a.id, b.id));
   return all;
 }
